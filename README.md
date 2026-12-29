@@ -27,6 +27,14 @@ bun run
 A full run rebuilds each day-bucket in the window; a filtered run rewrites only
 the selected sources' subtrees and leaves sibling data in place.
 
+## Claude subagents
+
+The `claude` source exports subagent transcripts from local and remote machines,
+under `<project>/<session>/subagents/` in the UTC day of their own last change.
+Each one keeps its `.meta.json` file, which names the agent type and the parent
+tool call. The run log counts them as `subagents_pulled`, apart from
+`sessions_pulled`. In the Markdown, `sessionId` is the ID of the parent session.
+
 ## Remote sources
 
 Remote sources read another machine over your existing SSH setup. List their

@@ -4,6 +4,11 @@ import path from 'node:path'
 import { Glob } from 'bun'
 
 import { renderClaudeSession } from '#lib/claude/renderer'
+import {
+  isSubagentPath,
+  isSubagentTranscript,
+  subagentMetadataPath,
+} from '#lib/claude/subagent'
 import { utcDay } from '#lib/utc-day'
 import type { Source } from '#src/ingest/orchestrator'
 
@@ -18,6 +23,7 @@ export function ingestLocalClaude(opts: {
       const sinceMs = since.getTime()
       const untilMs = until.getTime()
       let sessionsPulled = 0
+      let subagentsPulled = 0
       let memoriesPulled = 0
       let bytes = 0
 
@@ -39,6 +45,17 @@ export function ingestLocalClaude(opts: {
         return dst
       }
 
+      const copySubagentMetadata = async (
+        rel: string,
+        jsonlDst: string,
+      ): Promise<void> => {
+        const metadata = Bun.file(
+          path.join(opts.sourceDir, subagentMetadataPath(rel)),
+        )
+        if (!(await metadata.exists())) return
+        bytes += await Bun.write(subagentMetadataPath(jsonlDst), metadata)
+      }
+
       const renderSibling = async (jsonlDst: string): Promise<void> => {
         const jsonlText = await Bun.file(jsonlDst).text()
         const md = renderClaudeSession(jsonlText)
@@ -51,12 +68,16 @@ export function ingestLocalClaude(opts: {
         absolute: false,
         onlyFiles: true,
       })) {
-        if (rel.split(path.sep).includes('subagents')) continue
+        if (isSubagentPath(rel) && !isSubagentTranscript(rel)) continue
         const dst = await copyIfFresh(rel)
-        if (dst !== null) {
+        if (dst === null) continue
+        if (isSubagentPath(rel)) {
+          subagentsPulled += 1
+          await copySubagentMetadata(rel, dst)
+        } else {
           sessionsPulled += 1
-          await renderSibling(dst)
         }
+        await renderSibling(dst)
       }
 
       const memories = new Glob('*/memory/*.md')
@@ -70,6 +91,7 @@ export function ingestLocalClaude(opts: {
 
       return {
         sessions_pulled: sessionsPulled,
+        subagents_pulled: subagentsPulled,
         memories_pulled: memoriesPulled,
         bytes,
       }
