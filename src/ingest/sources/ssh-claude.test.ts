@@ -38,6 +38,7 @@ afterEach(() => {
 const SINCE = new Date('2026-05-08T00:00:00.000Z')
 const UNTIL = new Date('2026-05-10T00:00:00.000Z')
 const IN_WINDOW = new Date('2026-05-09T12:00:00.000Z')
+const BEFORE_WINDOW = new Date('2026-05-01T12:00:00.000Z')
 const AFTER_WINDOW = new Date('2026-05-11T12:00:00.000Z')
 const BUCKET = '2026-05-09/fake/claude'
 
@@ -73,13 +74,66 @@ describe('ingestSshClaude', () => {
 })
 
 describe('buildRemoteCmd', () => {
-  test('matches in-window jsonl and memory/*.md, excluding subagent jsonl', () => {
-    const cmd = buildRemoteCmd(new Date('2026-05-08T00:00:00.000Z'))
-    expect(cmd).toContain("-newermt '2026-05-08 00:00:00 UTC'")
-    expect(cmd).toContain("-name '*.jsonl'")
-    expect(cmd).toContain("-not -path '*/subagents/*'")
-    expect(cmd).toContain("-path '*/memory/*.md'")
-    expect(cmd).toContain('tar --null -czf - -T -')
+  test('selects in-window transcripts and memories, plus all subagent metadata', async () => {
+    const project = '.claude/projects/-Users-franky-projA'
+    writeFixture(`${project}/new.jsonl`, '', IN_WINDOW)
+    writeFixture(`${project}/old.jsonl`, '', BEFORE_WINDOW)
+    writeFixture(`${project}/memory/new.md`, '', IN_WINDOW)
+    writeFixture(`${project}/memory/old.md`, '', BEFORE_WINDOW)
+    writeFixture(`${project}/s/subagents/agent-new.jsonl`, '', IN_WINDOW)
+    writeFixture(
+      `${project}/s/subagents/agent-new.meta.json`,
+      '',
+      BEFORE_WINDOW,
+    )
+    writeFixture(`${project}/s/subagents/agent-old.jsonl`, '', BEFORE_WINDOW)
+    writeFixture(
+      `${project}/s/subagents/workflows/wf_1/agent-flow.jsonl`,
+      '',
+      IN_WINDOW,
+    )
+    writeFixture(
+      `${project}/s/subagents/workflows/wf_1/journal.jsonl`,
+      '',
+      IN_WINDOW,
+    )
+    writeFixture(`${project}/s/tool-results/out.txt`, '', IN_WINDOW)
+
+    const listed =
+      await Bun.$`HOME=${fixtureDir} sh -c ${buildRemoteCmd(SINCE)} | tar -tzf -`.text()
+
+    expect(listed.trim().split('\n').sort()).toEqual([
+      'projects/-Users-franky-projA/memory/new.md',
+      'projects/-Users-franky-projA/new.jsonl',
+      'projects/-Users-franky-projA/s/subagents/agent-new.jsonl',
+      'projects/-Users-franky-projA/s/subagents/agent-new.meta.json',
+      'projects/-Users-franky-projA/s/subagents/workflows/wf_1/agent-flow.jsonl',
+    ])
+  })
+})
+
+describe('buildRemoteCmd exit status', () => {
+  const exitCodeWhenTarExits = async (tarExit: number): Promise<number> => {
+    mkdirSync(path.join(fixtureDir, '.claude/projects'), { recursive: true })
+    const binDir = path.join(workDir, 'bin')
+    mkdirSync(binDir)
+    writeFileSync(
+      path.join(binDir, 'tar'),
+      `#!/bin/sh\ncat > /dev/null\nexit ${tarExit}\n`,
+      { mode: 0o755 },
+    )
+    const proc = Bun.spawn(['sh', '-c', buildRemoteCmd(SINCE)], {
+      env: { HOME: fixtureDir, PATH: `${binDir}:${process.env['PATH']}` },
+    })
+    return proc.exited
+  }
+
+  test('accepts tar exit 1: a file changed while GNU tar read it', async () => {
+    expect(await exitCodeWhenTarExits(1)).toBe(0)
+  })
+
+  test('fails on tar exit 2: a fatal error', async () => {
+    expect(await exitCodeWhenTarExits(2)).not.toBe(0)
   })
 })
 
@@ -114,6 +168,7 @@ describe('runSshTarPipeline', () => {
     ])
     expect(result).toEqual({
       sessions_pulled: 2,
+      subagents_pulled: 0,
       memories_pulled: 0,
       bytes: 32,
     })
@@ -187,6 +242,48 @@ describe('runSshTarPipeline', () => {
     expect(result.memories_pulled).toBe(2)
   })
 
+  test('routes subagent metadata to the day-bucket of its transcript', async () => {
+    const agents = '-Users-franky-projA/aaa/subagents'
+    writeFixture(`${agents}/agent-a1.jsonl`, '{"type":"user"}\n', IN_WINDOW)
+    writeFixture(
+      `${agents}/agent-a1.meta.json`,
+      '{"agentType":"Explore"}',
+      BEFORE_WINDOW,
+    )
+    writeFixture(
+      `${agents}/agent-old.meta.json`,
+      '{"agentType":"Explore"}',
+      IN_WINDOW,
+    )
+    writeFixture(
+      `${agents}/workflows/wf_1/journal.jsonl`,
+      '{"type":"result"}\n',
+      IN_WINDOW,
+    )
+
+    const result = await runSshTarPipeline({
+      upstream: tarFixture(),
+      dataDir,
+      host: 'fake',
+      since: SINCE,
+      until: UNTIL,
+    })
+
+    expect(
+      listFiles(dataDir).filter((f) => !path.basename(f).startsWith('.')),
+    ).toEqual([
+      `${BUCKET}/${agents}/agent-a1.jsonl`,
+      `${BUCKET}/${agents}/agent-a1.md`,
+      `${BUCKET}/${agents}/agent-a1.meta.json`,
+    ])
+    expect(result).toEqual({
+      sessions_pulled: 0,
+      subagents_pulled: 1,
+      memories_pulled: 0,
+      bytes: 39,
+    })
+  })
+
   test('handles an empty tar (no files matched on remote) as success', async () => {
     const result = await runSshTarPipeline({
       upstream: ['sh', '-c', `tar -czf - -T /dev/null`],
@@ -197,6 +294,7 @@ describe('runSshTarPipeline', () => {
     })
     expect(result).toEqual({
       sessions_pulled: 0,
+      subagents_pulled: 0,
       memories_pulled: 0,
       bytes: 0,
     })

@@ -102,6 +102,7 @@ describe('ingestLocalClaude', () => {
     ])
     expect(metrics).toEqual({
       sessions_pulled: 1,
+      subagents_pulled: 0,
       memories_pulled: 0,
       bytes: 16,
     })
@@ -152,15 +153,27 @@ describe('ingestLocalClaude', () => {
     ])
   })
 
-  test('excludes paths under **/subagents/**', async () => {
+  test('exports subagent transcripts with their metadata, counted apart from sessions', async () => {
+    const session = '-Users-franky-projA/dddddddd-dddd-dddd-dddd-dddddddddddd'
+    writeJsonl(`${session}.jsonl`, '{"type":"user"}\n', IN_WINDOW)
     writeJsonl(
-      '-Users-franky-projA/subagents/cccccccc-cccc-cccc-cccc-cccccccccccc.jsonl',
+      `${session}/subagents/agent-a1.jsonl`,
       '{"type":"user"}\n',
       IN_WINDOW,
     )
     writeJsonl(
-      '-Users-franky-projA/dddddddd-dddd-dddd-dddd-dddddddddddd.jsonl',
+      `${session}/subagents/agent-a1.meta.json`,
+      '{"agentType":"Explore"}',
+      OUT_OF_WINDOW,
+    )
+    writeJsonl(
+      `${session}/subagents/agent-old.jsonl`,
       '{"type":"user"}\n',
+      OUT_OF_WINDOW,
+    )
+    writeJsonl(
+      `${session}/subagents/agent-old.meta.json`,
+      '{"agentType":"Explore"}',
       IN_WINDOW,
     )
 
@@ -168,10 +181,47 @@ describe('ingestLocalClaude', () => {
     const metrics = await src.pull({ dataDir, since: SINCE, until: UNTIL })
 
     expect(listFiles(dataDir)).toEqual([
-      `${BUCKET}/-Users-franky-projA/dddddddd-dddd-dddd-dddd-dddddddddddd.jsonl`,
-      `${BUCKET}/-Users-franky-projA/dddddddd-dddd-dddd-dddd-dddddddddddd.md`,
+      `${BUCKET}/${session}.jsonl`,
+      `${BUCKET}/${session}.md`,
+      `${BUCKET}/${session}/subagents/agent-a1.jsonl`,
+      `${BUCKET}/${session}/subagents/agent-a1.md`,
+      `${BUCKET}/${session}/subagents/agent-a1.meta.json`,
     ])
-    expect(metrics.sessions_pulled).toBe(1)
+    expect(metrics).toEqual({
+      sessions_pulled: 1,
+      subagents_pulled: 1,
+      memories_pulled: 0,
+      bytes: 55,
+    })
+  })
+
+  test('exports workflow agents but not other jsonl files under subagents', async () => {
+    const workflow = '-Users-franky-projA/dddddddd/subagents/workflows/wf_1'
+    writeJsonl(`${workflow}/agent-a1.jsonl`, '{"type":"user"}\n', IN_WINDOW)
+    writeJsonl(`${workflow}/journal.jsonl`, '{"type":"result"}\n', IN_WINDOW)
+
+    const src = ingestLocalClaude({ machine: 'm4x', sourceDir })
+    const metrics = await src.pull({ dataDir, since: SINCE, until: UNTIL })
+
+    expect(listFiles(dataDir)).toEqual([
+      `${BUCKET}/${workflow}/agent-a1.jsonl`,
+      `${BUCKET}/${workflow}/agent-a1.md`,
+    ])
+    expect(metrics.subagents_pulled).toBe(1)
+  })
+
+  test('exports a subagent transcript that has no metadata file', async () => {
+    const agent = '-Users-franky-projA/dddddddd/subagents/agent-a1'
+    writeJsonl(`${agent}.jsonl`, '{"type":"user"}\n', IN_WINDOW)
+
+    const src = ingestLocalClaude({ machine: 'm4x', sourceDir })
+    const metrics = await src.pull({ dataDir, since: SINCE, until: UNTIL })
+
+    expect(listFiles(dataDir)).toEqual([
+      `${BUCKET}/${agent}.jsonl`,
+      `${BUCKET}/${agent}.md`,
+    ])
+    expect(metrics.subagents_pulled).toBe(1)
   })
 
   test('copies in-window memory/*.md files alongside sessions, including MEMORY.md', async () => {

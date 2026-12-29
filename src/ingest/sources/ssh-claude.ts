@@ -6,6 +6,11 @@ import { Glob } from 'bun'
 import * as errore from 'errore'
 
 import { renderClaudeSession } from '#lib/claude/renderer'
+import {
+  isSubagentPath,
+  isSubagentTranscript,
+  subagentMetadataPath,
+} from '#lib/claude/subagent'
 import { utcDay } from '#lib/utc-day'
 import type { Source } from '#src/ingest/orchestrator'
 
@@ -27,11 +32,13 @@ export function buildRemoteCmd(since: Date): string {
   return (
     `cd ~/.claude && find projects ` +
     `\\( ` +
-    `\\( -name '*.jsonl' -not -path '*/subagents/*' \\) ` +
+    `\\( ` +
+    `-name '*.jsonl' \\( -not -path '*/subagents/*' -o -name 'agent-*' \\) ` +
     `-o -path '*/memory/*.md' ` +
-    `\\) ` +
-    `-newermt '${sinceStr}' -print0 ` +
-    `| tar --null -czf - -T -`
+    `\\) -newermt '${sinceStr}' ` +
+    `-o -path '*/subagents/*.meta.json' ` +
+    `\\) -print0 ` +
+    `| { tar --null -czf - -T -; [ $? -le 1 ]; }`
   )
 }
 
@@ -54,6 +61,7 @@ export async function runSshTarPipeline(opts: {
   until: Date
 }): Promise<{
   sessions_pulled: number
+  subagents_pulled: number
   memories_pulled: number
   bytes: number
 }> {
@@ -97,10 +105,12 @@ export async function runSshTarPipeline(opts: {
     const untilMs = opts.until.getTime()
     const glob = new Glob('**/*')
     let sessionsPulled = 0
+    let subagentsPulled = 0
     let memoriesPulled = 0
     let bytes = 0
     const jsonlDsts: string[] = []
     for await (const rel of glob.scan({ cwd: stageDir, onlyFiles: true })) {
+      if (isSubagentPath(rel) && !isSubagentTranscript(rel)) continue
       const abs = path.join(stageDir, rel)
       const info = await stat(abs)
       if (info.mtimeMs <= sinceMs || info.mtimeMs >= untilMs) continue
@@ -114,8 +124,16 @@ export async function runSshTarPipeline(opts: {
       await mkdir(path.dirname(dst), { recursive: true })
       bytes += await Bun.write(dst, Bun.file(abs))
       if (rel.endsWith('.jsonl')) {
-        sessionsPulled += 1
         jsonlDsts.push(dst)
+        if (isSubagentPath(rel)) {
+          subagentsPulled += 1
+          const metadata = Bun.file(subagentMetadataPath(abs))
+          if (await metadata.exists()) {
+            bytes += await Bun.write(subagentMetadataPath(dst), metadata)
+          }
+        } else {
+          sessionsPulled += 1
+        }
       } else if (rel.endsWith('.md')) {
         memoriesPulled += 1
       }
@@ -127,6 +145,7 @@ export async function runSshTarPipeline(opts: {
     }
     return {
       sessions_pulled: sessionsPulled,
+      subagents_pulled: subagentsPulled,
       memories_pulled: memoriesPulled,
       bytes,
     }
