@@ -246,6 +246,11 @@ describe('runSshTarPipeline', () => {
     const agents = '-Users-franky-projA/aaa/subagents'
     writeFixture(`${agents}/agent-a1.jsonl`, '{"type":"user"}\n', IN_WINDOW)
     writeFixture(
+      `${agents}/agent-no-metadata.jsonl`,
+      '{"type":"user"}\n',
+      IN_WINDOW,
+    )
+    writeFixture(
       `${agents}/agent-a1.meta.json`,
       '{"agentType":"Explore"}',
       BEFORE_WINDOW,
@@ -275,12 +280,14 @@ describe('runSshTarPipeline', () => {
       `${BUCKET}/${agents}/agent-a1.jsonl`,
       `${BUCKET}/${agents}/agent-a1.md`,
       `${BUCKET}/${agents}/agent-a1.meta.json`,
+      `${BUCKET}/${agents}/agent-no-metadata.jsonl`,
+      `${BUCKET}/${agents}/agent-no-metadata.md`,
     ])
     expect(result).toEqual({
       sessions_pulled: 0,
-      subagents_pulled: 1,
+      subagents_pulled: 2,
       memories_pulled: 0,
-      bytes: 39,
+      bytes: 55,
     })
   })
 
